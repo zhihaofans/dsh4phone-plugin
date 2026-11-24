@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-11-24
+
 ### Fixed
 
 - 修复 DSH 0.2.2-rc.2+ 移除 `ctx.connection.authenticatedUrl` 后「手机访问」网关无法启动：改为监听 `webserver/entry-url`，用 Token Provider 的签名入口 URL 换取 DSH 上游 Cookie；Host 测试覆盖等待签名 URL、代理与 WebSocket。
