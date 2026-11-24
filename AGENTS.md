@@ -6,7 +6,7 @@
 
 `dsh4phone` 是一个 DeepSeek Harness（DSH）Desktop 插件：在同一个局域网里，用手机浏览器打开这台电脑上的 DSH，使用**用户自己设置**的密码，而不是每次随机生成密码。
 
-- 目标版本：DSH Desktop `0.2.2-rc.3`（macOS）；当前版本：`0.0.4`
+- 目标版本：DSH Desktop `0.2.3-alpha.2`（macOS）；当前版本：`0.0.4`
 - 作者：zhihaofans；License：MIT
 - 只监听私有局域网，不做公网穿透；局域网内是明文 HTTP
 - 手机和电脑共用同一份 DSH 页面、会话、工作区和工具；插件只做反向代理
@@ -38,6 +38,12 @@ docs/RELEASING.md 发布到 npm 的完整流程
 
 电脑端「手机访问」面板是自定义 fixed 浮层；`.d4p-backdrop` 上的 `data-window-drag-exclude` 是 DSH 0.2.2-rc.1+ 的 macOS 窗口拖拽区适配，不要删除。
 
+### Host 认证（DSH ≥0.2.2-rc.2）
+
+- `ctx.connection.authenticatedUrl` 已移除，不要再把 `connection` 加回 `inject`。
+- 网关监听 `webserver/entry-url(baseUrl, entries)`，在微任务里找带 `token` 的签名入口 URL，重写到 `ctx.webServer.getOrigin()` 后换取上游 Cookie；等待签名 URL 期间网关保持未启动。
+- 这依赖 WebApp 就绪后的事件；改 Host 后必须完全重启 DSH，不能只 toggle bundle。
+
 运行数据在 `$DSH_HOME/dsh4phone/state.json`：端口、开关、scrypt 盐/哈希、会话签名密钥、设备列表。**不要提交、打印或删除用户的 state 文件**；删除它等于重置密码和所有手机登录。
 
 ## 常用命令
@@ -48,7 +54,7 @@ npm test        # 隔离 Host 测试 + Client 门禁测试
 npm pack --dry-run
 ```
 
-修改 `index.js` 后需要重启 DSH 或重新启用插件才会加载新的 Host 模块；`client.js` 通常随客户端图/HMR 更新。若热更新后桌面窗口丢失「手机访问」入口，刷新页面（Cmd+R）即可。
+修改 `index.js` 后需要**完全重启 DSH** 才会加载新的 Host 模块；Host 侧认证依赖启动后 WebApp 的 `webserver/entry-url` 事件，单纯重新启用插件会错过该事件。`client.js` 通常随客户端图/HMR 更新。若热更新后桌面窗口丢失「手机访问」入口，刷新页面（Cmd+R）即可。
 
 ## 安装（开发）
 
@@ -59,7 +65,7 @@ plugin_manager install_bundle  target=/absolute/path/to/dsh4phone-plugin
 plugin_manager set_bundle      target=dsh4phone enabled=true
 ```
 
-`install_bundle` 会完成包安装 + bundle 选择；本地目录是链接方式，修改 `client.js` 后通常刷新 / HMR 即可，修改 `index.js` 后重启或重新启用。
+`install_bundle` 会完成包安装 + bundle 选择；本地目录是链接方式，修改 `client.js` 后通常刷新 / HMR 即可，修改 `index.js` 后必须完全重启 DSH（重新启用会错过启动时的 `webserver/entry-url` 事件）。
 
 - `dsh plugin --profile <name> add <spec>` 只是把参数转发给 profile 目录里的 `pnpm add`，**只安装依赖、不会自动启用 bundle**；装完还要在插件管理器里启用 `dsh4phone`。
 - 不要用 `dsh plugin --profile desktop add` 手改 Desktop profile，Desktop 的 profile 由应用管理。
@@ -110,10 +116,10 @@ plugin_manager set_bundle      target=dsh4phone enabled=true
 
 ```bash
 npm test
-# 29/29 Host checks, 65/65 Client checks（0.0.4）
+# 30/30 Host checks, 65/65 Client checks（0.0.4）
 ```
 
-- `test/host.test.mjs`：假上游、假 Cordis ctx、临时 `DSH_HOME`；覆盖登录、Cookie、代理头、重定向、WebSocket、管理 API 隔离、公开静态文件、二维码。
+- `test/host.test.mjs`：假上游、假 Cordis ctx、临时 `DSH_HOME`；覆盖登录、Cookie、代理头、重定向、WebSocket、管理 API 隔离、公开静态文件、二维码，以及 `webserver/entry-url` 签名 URL 的等待、顺序无关捕获和上游 Cookie 交换。
 - `test/client.test.mjs`：网关端口标记的 surface 矩阵、桌面面板注册、移动层安装/清理；0.2.2 的 `drawerMask + 三列` 结构、遮罩跳过、类名缺失回退，旋转时原生/回退抽屉模式的 scrim 切换，软键盘的收缩/保持/恢复，Composer 工具栏 mousedown 守护，以及手机 Enter 换行对修饰键、IME 和候选弹窗的让行（含多保留面板时的 overlay 作用域）。
 - UI 手测用无头 Chrome（CDP）或真实手机；不要提交截图/临时 token。
 - 验证重点：手机登录、桌面入口、二维码、密码修改/退出所有手机、移动端会话/Composer、设置页、抽屉自动收起；Host 改动后必须重启验证。

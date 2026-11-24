@@ -27,8 +27,8 @@ const manifest = createRequire(import.meta.url)('./package.json')
 /** Stable Cordis plugin name. */
 export const name = 'dsh4phone'
 
-/** The loopback Web carrier and its browser-session owner. */
-export const inject = ['webServer', 'connection']
+/** The loopback Web carrier. Browser-session auth is supplied by the `webserver/entry-url` event. */
+export const inject = ['webServer']
 
 const VERSION = typeof manifest.version === 'string' ? manifest.version : '0.0.1'
 const DEFAULT_PORT = 3721
@@ -121,6 +121,47 @@ export function apply(ctx) {
   let devicePersistTimer = null
 
   const log = makeLogger(ctx)
+
+  let signedEntryUrl = null
+  let resolveSignedEntry = null
+  const signedEntryReady = new Promise((resolve) => { resolveSignedEntry = resolve })
+
+  /**
+   * Capture the signed URL contributed by @deepseek-ai/dsh-host-authentication-token.
+   * The listener may run before the token provider's listener, so scan in a
+   * microtask after every synchronous entry-url listener has appended.
+   */
+  function captureSignedEntry(_baseUrl, entries) {
+    const list = Array.isArray(entries) ? entries : []
+    queueMicrotask(() => {
+      for (const entry of list) {
+        let token
+        try {
+          token = new URL(entry.url).searchParams.get('token')
+        } catch {
+          continue
+        }
+        if (token === null) continue
+        try {
+          const signed = new URL('/', upstreamUrl().origin)
+          signed.searchParams.set('token', token)
+          signedEntryUrl = signed.toString()
+        } catch {
+          return
+        }
+        resolveSignedEntry?.(signedEntryUrl)
+        if (state.enabled && state.password !== null && gateway === null && starting === null) {
+          startGateway().catch((error) => {
+            lastError = codeOf(error)
+            log.warn(`gateway did not start: ${describe(error)}`)
+          })
+        }
+        return
+      }
+    })
+  }
+
+  ctx.effect(() => ctx.on('webserver/entry-url', captureSignedEntry), 'dsh4phone signed entry url')
 
   const ready = Promise.resolve()
     .then(() => awaitBootSettled(ctx))
@@ -256,13 +297,23 @@ export function apply(ctx) {
     throw httpError(503, 'upstream_unavailable')
   }
 
+  function waitForSignedEntry() {
+    if (signedEntryUrl !== null) return Promise.resolve(signedEntryUrl)
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(httpError(503, 'upstream_auth_unavailable')), 15_000)
+      timer.unref?.()
+      signedEntryReady.then((url) => {
+        clearTimeout(timer)
+        resolve(url)
+      }, (error) => {
+        clearTimeout(timer)
+        reject(error)
+      })
+    })
+  }
+
   async function refreshUpstreamCookie() {
-    let authenticated
-    try {
-      authenticated = ctx.connection.authenticatedUrl(upstreamUrl().origin)
-    } catch (error) {
-      throw httpError(503, 'upstream_unavailable')
-    }
+    const authenticated = await waitForSignedEntry()
     if (typeof authenticated !== 'string' || authenticated === '') {
       throw httpError(503, 'upstream_auth_unavailable')
     }

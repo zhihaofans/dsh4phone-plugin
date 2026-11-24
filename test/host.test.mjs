@@ -60,6 +60,16 @@ upstreamPort = upstream.address().port
 
 const routes = []
 const disposers = []
+const listeners = new Map()
+const on = (event, listener) => {
+  const set = listeners.get(event) ?? new Set()
+  set.add(listener)
+  listeners.set(event, set)
+  return () => set.delete(listener)
+}
+const emit = (event, ...args) => {
+  for (const listener of [...(listeners.get(event) ?? [])]) listener(...args)
+}
 const ctx = {
   logger: { info: () => {}, warn: () => {} },
   webServer: {
@@ -67,15 +77,19 @@ const ctx = {
     register: (route) => { routes.push(route); return () => {} },
     port: upstreamPort,
   },
-  connection: {
-    authenticatedUrl: (base) => `${base}/?token=test-token`,
-  },
   get: () => undefined,
+  on,
   effect: (fn) => { const dispose = fn(); disposers.push(dispose); return dispose },
 }
 
 const { apply } = await import(`${new URL('../index.js', import.meta.url).href}?t=${Date.now()}`)
 apply(ctx)
+
+// Registered after the plugin: the token provider appends its entry in a
+// later listener, so the plugin must scan after every synchronous listener.
+ctx.on('webserver/entry-url', (baseUrl, entries) => {
+  entries.push({ label: 'dsh web', url: `${baseUrl}/?token=test-token`, open: true })
+})
 
 const admin = createServer((req, res) => {
   const route = routes.find((candidate) => req.url.startsWith(candidate.path))
@@ -126,7 +140,12 @@ const portB = await freePort()
 const initialPort = await adminCall('/port', { port: portA })
 check('port persists before the gateway runs', initialPort.status === 200 && initialPort.data.status?.port === portA)
 
-const setPassword = await adminCall('/password', { password: 'test-password-123' })
+const passwordPromise = adminCall('/password', { password: 'test-password-123' })
+await sleep(150)
+const waitsForEntry = await fetch(`http://127.0.0.1:${portA}/`, { redirect: 'manual' }).then(() => false, () => true)
+check('gateway waits for the signed entry url', waitsForEntry)
+emit('webserver/entry-url', `http://127.0.0.1:${upstreamPort}`, [])
+const setPassword = await passwordPromise
 check('password accepted', setPassword.status === 200 && setPassword.data.status?.hasPassword === true)
 check('gateway starts on the configured port', setPassword.data.status?.running === true && setPassword.data.status?.port === portA, setPassword.data.status?.error ?? '')
 
