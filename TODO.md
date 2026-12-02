@@ -25,6 +25,6 @@
 
 ## 阻塞 / 待用户决定
 
-- [ ] T-4 发布 `0.0.5` 到 npm
+- [ ] T-4 发布 `0.0.6` 到 npm
   阻塞：需要用户 npm 登录 + 2FA，并确认版本号与发布时间。
   范围：去掉 `private: true`，补 `repository` / `homepage` / `bugs` / `keywords`，按 `docs/RELEASING.md` 的检查清单发布，并在真实 DSH 里装一次验证入口与手机访问。
