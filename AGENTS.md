@@ -8,7 +8,7 @@
 
 - 目标版本：DSH Desktop `0.2.3-alpha.2`（macOS）；当前版本：`0.0.6`
 - 作者：zhihaofans；License：MIT
-- 只监听私有局域网，不做公网穿透；局域网内是明文 HTTP
+- 只接受局域网/Tailscale 私有来源；远程访问可选 Tailscale Serve（仅 tailnet HTTPS），不做公网暴露或端口转发；局域网内是明文 HTTP
 - 手机和电脑共用同一份 DSH 页面、会话、工作区和工具；插件只做反向代理
 - 手机端和电脑端是两个 surface：电脑端显示「手机访问」管理面板，手机端只显示登录页 / DSH 页面
 
@@ -29,6 +29,7 @@ docs/RELEASING.md 发布到 npm 的完整流程
 
 ```text
 手机浏览器 ──HTTP/WebSocket──▶ 0.0.0.0:3721 网关
+手机浏览器 ──HTTPS (tailnet)──▶ Tailscale Serve :8443 ──HTTP──▶ 127.0.0.1:3721 网关
                                   │ 校验 dsh4phone 会话 Cookie
                                   ▼
                         反向代理（改写 Host/Origin，注入 DSH 本机会话）
@@ -125,10 +126,10 @@ plugin_manager set_bundle      target=dsh4phone enabled=true
 
 ```bash
 npm test
-# 39/39 Host checks, 70/70 Client checks（0.0.6）
+# 42/42 Host checks, 79/79 Client checks（0.0.6）
 ```
 
-- `test/host.test.mjs`：假上游、假 Cordis ctx、临时 `DSH_HOME`；覆盖登录、Cookie、代理头、重定向、WebSocket、管理 API 隔离、公开静态文件、二维码，以及 `webserver/entry-url` 签名 URL 的等待、顺序无关捕获、上游 Cookie 交换、v2/legacy marker、Secure Cookie、手动 public URL 和 PWA 资源。
+- `test/host.test.mjs`：假上游、假 Cordis ctx、临时 `DSH_HOME`；覆盖登录、Cookie、代理头、重定向、WebSocket、管理 API 隔离、公开静态文件、二维码，以及 `webserver/entry-url` 签名 URL 的等待、顺序无关捕获、上游 Cookie 交换、v2/legacy marker、Secure Cookie、手动 public URL 校验和 PWA 资源。
 - `test/client.test.mjs`：网关 v2/旧端口 marker 的 surface 矩阵、桌面面板注册、移动层安装/清理；0.2.2 的 `drawerMask + 三列` 结构、遮罩跳过、类名缺失回退，旋转时原生/回退抽屉模式的 scrim 切换，软键盘的收缩/保持/恢复，Composer 工具栏 mousedown 守护，以及手机 Enter 换行对修饰键、IME 和候选弹窗的让行（含多保留面板时的 overlay 作用域）。
 - UI 手测用无头 Chrome（CDP）或真实手机；不要提交截图/临时 token。
 - 验证重点：手机登录、桌面入口、二维码、密码修改/退出所有手机、移动端会话/Composer、设置页、抽屉自动收起；Host 改动后必须重启验证。

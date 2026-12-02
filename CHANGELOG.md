@@ -8,14 +8,14 @@
 
 ### Added
 
-- 可选「公网 HTTPS 地址」：桌面面板手动填写，默认空，只保存本机 state；地址列表和二维码可显示该 HTTPS 入口。
-- 支持 Tailscale Serve 在 8443 终止 HTTPS（网关仍是 3721），手机公开 origin 与 LAN origin 都能识别。
-- PWA 资源：公开 manifest 图标、`apple-touch-icon.png`、登录页 manifest/theme/apple meta，以及只透传的 `dsh4phone-sw.js`。
+- 支持通过 HTTPS 访问手机页面，公网地址可手动填写，并显示在地址列表和二维码中。
+- 支持将手机页面添加到主屏幕。
 
 ### Changed
 
-- 手机/桌面 surface marker 从网关端口改为 `v2` 公开 origin，数值端口 marker 继续兼容；HTTPS 下 session/device Cookie 带 `Secure`。
-- 公网地址只由用户手动输入，不写死、不自动探测 Tailscale；二维码仍在本机生成。
+- 改进手机页面识别，同时兼容局域网和 HTTPS 访问。
+- 公网地址输入增加格式校验，非法地址不会被提交。
+- 公网地址仅保存在本机。
 
 ## [0.0.5] - 2026-11-24
 

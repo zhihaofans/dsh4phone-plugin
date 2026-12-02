@@ -60,6 +60,38 @@ function check(name, condition, detail = '') {
   console.log(`${condition ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`)
 }
 
+function extractFunction(name) {
+  const start = source.indexOf(`function ${name}(`)
+  if (start < 0) throw new Error(`missing function ${name}`)
+  const open = source.indexOf('{', start)
+  let depth = 0
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === '{') depth += 1
+    else if (source[index] === '}') {
+      depth -= 1
+      if (depth === 0) return source.slice(start, index + 1)
+    }
+  }
+  throw new Error(`unbalanced function ${name}`)
+}
+
+const validatePublicUrl = new Function(`${extractFunction('validatePublicUrl')}; return validatePublicUrl`)()
+const publicUrlCases = [
+  ['normalizes origin', 'https://example.test:8443/', true, 'https://example.test:8443'],
+  ['trims whitespace', '  https://example.test:8443  ', true, 'https://example.test:8443'],
+  ['empty clears', '', true, null],
+  ['rejects http', 'http://example.test:8443', false],
+  ['rejects path', 'https://example.test:8443/path', false],
+  ['rejects query', 'https://example.test:8443?x=1', false],
+  ['rejects credentials', 'https://user:pass@example.test:8443', false],
+  ['rejects tailscale annotation', 'https://example.test:8443 (tailnet only)', false],
+  ['rejects overlong input', `https://${'a'.repeat(250)}.example.test`, false],
+]
+for (const [label, input, ok, expected] of publicUrlCases) {
+  const result = validatePublicUrl(input)
+  check(`public URL validation: ${label}`, result.ok === ok && (ok ? result.value === expected : true), JSON.stringify(result))
+}
+
 const cases = [
   ['LAN IP, no marker yet', { hostname: '192.0.2.10', port: '3721', cookie: '' }, 2],
   ['LAN IP, matching marker', { hostname: '192.0.2.10', port: '3721', cookie: 'dsh4phone_gateway=3721' }, 0],

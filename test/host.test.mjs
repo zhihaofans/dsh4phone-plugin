@@ -149,6 +149,12 @@ const badPublic = await adminCall('/public-url', { url: 'http://example.test:844
 check('public url rejects non-https', badPublic.status === 400 && badPublic.data.error === 'public_url_invalid')
 const pathPublic = await adminCall('/public-url', { url: 'https://example.test:8443/path' })
 check('public url rejects paths', pathPublic.status === 400 && pathPublic.data.error === 'public_url_invalid')
+const credentialsPublic = await adminCall('/public-url', { url: 'https://user:pass@example.test:8443' })
+check('public url rejects credentials', credentialsPublic.status === 400 && credentialsPublic.data.error === 'public_url_invalid')
+const queryPublic = await adminCall('/public-url', { url: 'https://example.test:8443/?x=1' })
+check('public url rejects query', queryPublic.status === 400 && queryPublic.data.error === 'public_url_invalid')
+const longPublic = await adminCall('/public-url', { url: `https://${'a'.repeat(250)}.example.test` })
+check('public url rejects overlong input', longPublic.status === 400 && longPublic.data.error === 'public_url_invalid')
 const savedPublic = await adminCall('/public-url', { url: 'https://example.test:8443/' })
 check('public url persists normalized origin', savedPublic.status === 200 && savedPublic.data.status?.publicUrl === 'https://example.test:8443')
 

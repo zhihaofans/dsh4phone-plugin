@@ -369,6 +369,26 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
       return text === key ? t('error.internal_error') : text
     }
 
+    // Mirror the Host parser so the Save button rejects invalid input before
+    // the request; the Host remains authoritative.
+    function validatePublicUrl(value) {
+      if (value === null || value === undefined || value === '') return { ok: true, value: null }
+      if (typeof value !== 'string') return { ok: false }
+      const text = value.trim()
+      if (text === '') return { ok: true, value: null }
+      if (text.length > 255) return { ok: false }
+      let url
+      try {
+        url = new URL(text)
+      } catch {
+        return { ok: false }
+      }
+      if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return { ok: false }
+      if (url.pathname !== '/' || url.search !== '' || url.hash !== '') return { ok: false }
+      if (url.hostname === '') return { ok: false }
+      return { ok: true, value: url.origin }
+    }
+
     function fallbackCopy(text) {
       try {
         const area = document.createElement('textarea')
@@ -1252,8 +1272,13 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
           }
 
           const applyPublicUrl = () => {
+            const parsed = validatePublicUrl(publicUrlDraft)
+            if (!parsed.ok) {
+              setFeedback({ kind: 'error', text: t('error.public_url_invalid') })
+              return
+            }
             void run(
-              () => request('/public-url', { method: 'POST', body: { url: publicUrlDraft.trim() } }),
+              () => request('/public-url', { method: 'POST', body: { url: parsed.value ?? '' } }),
               'publicUrl.saved',
             )
           }
@@ -1270,6 +1295,10 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
             ? errorText(t, loadError)
             : status === null ? t('status.loading') : running ? t('status.running') : t('status.stopped')
 
+          const publicUrlParsed = validatePublicUrl(publicUrlDraft)
+          const publicUrlInvalid = !publicUrlParsed.ok
+          const publicUrlChanged = publicUrlParsed.ok
+            && (publicUrlParsed.value ?? '') !== (typeof status?.publicUrl === 'string' ? status.publicUrl : '')
           const publicUrl = running && typeof status?.publicUrl === 'string' && status.publicUrl !== '' ? status.publicUrl : ''
           const urls = running
             ? [
@@ -1393,15 +1422,24 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
                     spellCheck: false,
                     value: publicUrlDraft,
                     placeholder: t('publicUrl.placeholder'),
+                    'aria-invalid': publicUrlInvalid && publicUrlDraft.trim() !== '' ? 'true' : undefined,
+                    'aria-describedby': publicUrlInvalid && publicUrlDraft.trim() !== '' ? 'd4p-public-url-error' : undefined,
                     disabled: busy || status === null,
                     onChange: (event) => setPublicUrlDraft(event.target.value),
                   })),
                 h('button', {
                   type: 'button',
                   className: 'd4p-secondary',
-                  disabled: busy || status === null || publicUrlDraft.trim() === (typeof status.publicUrl === 'string' ? status.publicUrl : ''),
+                  disabled: busy || status === null || publicUrlInvalid || !publicUrlChanged,
                   onClick: applyPublicUrl,
                 }, t('publicUrl.apply'))),
+              publicUrlInvalid && publicUrlDraft.trim() !== ''
+                ? h('p', {
+                    id: 'd4p-public-url-error',
+                    className: 'd4p-feedback is-error',
+                    role: 'alert',
+                  }, t('error.public_url_invalid'))
+                : null,
               h('p', { className: 'd4p-muted' }, t('publicUrl.hint'))),
 
             h('section', { className: 'd4p-section' },
