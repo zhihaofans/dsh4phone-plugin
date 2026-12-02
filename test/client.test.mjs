@@ -16,11 +16,12 @@ const React = {
   useCallback: (fn) => fn,
 }
 
-function loadPlugin({ hostname, port, cookie }, windowOverrides = {}, documentOverrides) {
+function loadPlugin({ hostname, port, cookie, protocol = 'http:', origin }, windowOverrides = {}, documentOverrides) {
   let registration = null
+  const locationOrigin = origin ?? (hostname === '' ? 'dsh-app://' : `${protocol}//${hostname}${port === '' ? '' : `:${port}`}`)
   const window = {
     __ModuleLoader__: { load: (value) => { registration = value } },
-    location: { hostname, port },
+    location: { hostname, port, protocol, origin: locationOrigin },
     ...windowOverrides,
   }
   // Keep the caller's document object: mutation-heavy fakes (activeElement,
@@ -60,9 +61,14 @@ function check(name, condition, detail = '') {
 }
 
 const cases = [
-  ['LAN IP, no marker yet', { hostname: '192.168.5.24', port: '3721', cookie: '' }, 2],
-  ['LAN IP, matching marker', { hostname: '192.168.5.24', port: '3721', cookie: 'dsh4phone_gateway=3721' }, 0],
-  ['LAN IP, unrelated cookie', { hostname: '192.168.5.24', port: '3721', cookie: 'theme=dark' }, 2],
+  ['LAN IP, no marker yet', { hostname: '192.0.2.10', port: '3721', cookie: '' }, 2],
+  ['LAN IP, matching marker', { hostname: '192.0.2.10', port: '3721', cookie: 'dsh4phone_gateway=3721' }, 0],
+  ['LAN IP, v2 marker', { hostname: '192.0.2.10', port: '3721', cookie: `dsh4phone_gateway=v2.${encodeURIComponent('http://192.0.2.10:3721')}` }, 0],
+  ['public HTTPS, v2 marker', { hostname: 'example.test', port: '8443', protocol: 'https:', origin: 'https://example.test:8443', cookie: `dsh4phone_gateway=v2.${encodeURIComponent('https://example.test:8443')}` }, 0],
+  ['public HTTPS default port, v2 marker', { hostname: 'example.test', port: '', protocol: 'https:', origin: 'https://example.test', cookie: `dsh4phone_gateway=v2.${encodeURIComponent('https://example.test')}` }, 0],
+  ['desktop with public v2 marker', { hostname: '127.0.0.1', port: '56630', cookie: `dsh4phone_gateway=v2.${encodeURIComponent('https://example.test:8443')}` }, 2],
+  ['legacy marker on HTTPS 8443', { hostname: 'example.test', port: '8443', protocol: 'https:', origin: 'https://example.test:8443', cookie: 'dsh4phone_gateway=3721' }, 2],
+  ['LAN IP, unrelated cookie', { hostname: '192.0.2.10', port: '3721', cookie: 'theme=dark' }, 2],
   ['10.x gateway page', { hostname: '10.0.0.7', port: '3721', cookie: 'dsh4phone_gateway=3721' }, 0],
   ['172.20 hotspot gateway page', { hostname: '172.20.10.2', port: '3721', cookie: 'dsh4phone_gateway=3721' }, 0],
   ['100.64 CGNAT gateway page', { hostname: '100.64.0.1', port: '3721', cookie: 'dsh4phone_gateway=3721' }, 0],
@@ -218,7 +224,7 @@ function makeDom({ nativeDrawer = false, withColumnClasses = true, matches = tru
 
 function mount(dom) {
   const plugin = loadPlugin(
-    { hostname: '192.168.5.24', port: '3721', cookie: 'dsh4phone_gateway=3721' },
+    { hostname: '192.0.2.10', port: '3721', cookie: 'dsh4phone_gateway=3721' },
     dom.window,
     dom.document,
   )

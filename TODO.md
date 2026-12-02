@@ -17,6 +17,9 @@
 - [ ] T-7 DSH 0.2.3-alpha.2 真实启动回归
   验收：完全重启 DSH 后 3721 端口监听正常，桌面面板显示网关运行，手机登录/代理/WebSocket 正常；再确认移动端设置页和抽屉。
 
+- [ ] T-8 Tailscale Serve 8443 + PWA 真机验证
+  验收：`tailscale serve --bg --https=8443 3721` 后，在面板手动填公网 HTTPS 地址；手机 HTTPS marker/登录/移动布局正常，iOS 添加到主屏幕成功；LAN 3721 仍正常；确认 service worker 不缓存 API/WS。
+
 - [ ] T-3 插件市场 / 目录收录
   验收：`dsh-plugin-catalog` 索引里能搜到 `dsh4phone`，并按包名安装成功。
 

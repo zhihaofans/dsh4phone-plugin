@@ -44,7 +44,7 @@ docs/RELEASING.md 发布到 npm 的完整流程
 - 网关监听 `webserver/entry-url(baseUrl, entries)`，在微任务里找带 `token` 的签名入口 URL，重写到 `ctx.webServer.getOrigin()` 后换取上游 Cookie；等待签名 URL 期间网关保持未启动。
 - 这依赖 WebApp 就绪后的事件；改 Host 后必须完全重启 DSH，不能只 toggle bundle。
 
-运行数据在 `$DSH_HOME/dsh4phone/state.json`：端口、开关、scrypt 盐/哈希、会话签名密钥、设备列表。**不要提交、打印或删除用户的 state 文件**；删除它等于重置密码和所有手机登录。
+运行数据在 `$DSH_HOME/dsh4phone/state.json`：端口、开关、scrypt 盐/哈希、会话签名密钥、设备列表，以及手动填写的公网 HTTPS 地址。**不要提交、打印或删除用户的 state 文件**；删除它等于重置密码和所有手机登录。
 
 ## 常用命令
 
@@ -87,11 +87,11 @@ plugin_manager set_bundle      target=dsh4phone enabled=true
 
 ## 安全约束（不要破坏）
 
-- **只接受私有网段来源**；公网来源 403。不要加公网监听、端口转发或 TLS 终止。
+- **只接受私有网段来源**；公网来源 403。不要加公网监听或路由器端口转发；Tailscale Serve 只用于 tailnet，不要用 Funnel；插件本身不终止 TLS。
 - **管理 API 只在 loopback**：`/dsh4phone/api/*` 只在 DSH 本机 Web 服务上；要求回环 Host/来源、`x-dsh4phone` 请求头、同源 Origin。不要把管理 API 暴露到网关。
 - **密码**：scrypt 加盐哈希，state 文件 `0600`、目录 `0700`；不要改成随机密码或明文。
 - **会话**：HttpOnly + SameSite=Lax 签名 Cookie，30 天；改密码/「让所有手机退出」必须让旧会话失效；登录失败限流。
-- **手机/电脑 surface 区分**：依赖网关端口标记 Cookie，不要改成仅按 host/protocol 判断。
+- **手机/电脑 surface 区分**：依赖 `dsh4phone_gateway` 的公开 origin v2 marker（兼容旧端口值）；不要改成仅按 host/protocol 判断。
 - 测试不要改用户真实密码、不要删除 state、不要新增真实设备记录；Host 测试用临时 `DSH_HOME`，UI 手测用测试设备/会话。
 
 ## 手机小屏布局
@@ -112,15 +112,24 @@ plugin_manager set_bundle      target=dsh4phone enabled=true
 
 注意：列定位依赖 `_sidebarCol` / `_centerCol` / `_rightbarCol` 类名后缀，并显式跳过 `[data-sidebar-mask]`（0.2.2 里它在 frame 第一个子元素）；`_header` / `_tabs` / `_composerSeat` / `_panelRow` 等后缀也仍是 CSS Module 类名。升级 DSH 后要重新核对，不要假设永久稳定。设置弹窗的旧 `Dws9Sa_*` 类名在 0.2.2 已换掉，插件不再依赖它。改布局后至少检查 390×844、320×568、844×390、1280×900，并验证设置页、抽屉自动收起和旋转后的抽屉模式切换。
 
+## HTTPS / Tailscale Serve / PWA
+
+- 网关仍是 `0.0.0.0:3721` HTTP；Tailscale Serve 可用 `tailscale serve --bg --https=8443 3721` 在 8443 终止 HTTPS。插件不管理证书。
+- 公网 HTTPS 地址只能由桌面面板手动填写，默认空；只存本机 `state.json`，不写死、不自动探测 Tailscale，也不进文档/测试。源码和测试只用占位符（`<machine>.<tailnet>.ts.net:8443`、`example.test`、`192.0.2.10`）。
+- 手机 marker 为 `v2.<URL 编码的公开 origin>`；数值端口 marker 继续兼容。设置了公网地址后，来自 loopback 的反代请求使用该地址，LAN 直连按请求 origin 生成。
+- HTTPS 下 session/device Cookie 加 `Secure`；marker 保持可被页面 JS 读取以便 surface 判断。
+- PWA：公开 manifest 图标/apple-touch-icon/SW；登录页带 manifest/theme/apple meta；mobile layer 在安全上下文注册 `/dsh4phone-sw.js`（只透传，不缓存 API/WS）。iOS Safari 可添加到主屏幕；Chrome 安装需要 HTTPS。
+- Host 改动必须完全重启 DSH；改完要验证 LAN 3721、Tailscale 8443、桌面页不被误判为手机页。
+
 ## 测试与验证
 
 ```bash
 npm test
-# 30/30 Host checks, 65/65 Client checks（0.0.5）
+# 39/39 Host checks, 70/70 Client checks（0.0.5）
 ```
 
-- `test/host.test.mjs`：假上游、假 Cordis ctx、临时 `DSH_HOME`；覆盖登录、Cookie、代理头、重定向、WebSocket、管理 API 隔离、公开静态文件、二维码，以及 `webserver/entry-url` 签名 URL 的等待、顺序无关捕获和上游 Cookie 交换。
-- `test/client.test.mjs`：网关端口标记的 surface 矩阵、桌面面板注册、移动层安装/清理；0.2.2 的 `drawerMask + 三列` 结构、遮罩跳过、类名缺失回退，旋转时原生/回退抽屉模式的 scrim 切换，软键盘的收缩/保持/恢复，Composer 工具栏 mousedown 守护，以及手机 Enter 换行对修饰键、IME 和候选弹窗的让行（含多保留面板时的 overlay 作用域）。
+- `test/host.test.mjs`：假上游、假 Cordis ctx、临时 `DSH_HOME`；覆盖登录、Cookie、代理头、重定向、WebSocket、管理 API 隔离、公开静态文件、二维码，以及 `webserver/entry-url` 签名 URL 的等待、顺序无关捕获、上游 Cookie 交换、v2/legacy marker、Secure Cookie、手动 public URL 和 PWA 资源。
+- `test/client.test.mjs`：网关 v2/旧端口 marker 的 surface 矩阵、桌面面板注册、移动层安装/清理；0.2.2 的 `drawerMask + 三列` 结构、遮罩跳过、类名缺失回退，旋转时原生/回退抽屉模式的 scrim 切换，软键盘的收缩/保持/恢复，Composer 工具栏 mousedown 守护，以及手机 Enter 换行对修饰键、IME 和候选弹窗的让行（含多保留面板时的 overlay 作用域）。
 - UI 手测用无头 Chrome（CDP）或真实手机；不要提交截图/临时 token。
 - 验证重点：手机登录、桌面入口、二维码、密码修改/退出所有手机、移动端会话/Composer、设置页、抽屉自动收起；Host 改动后必须重启验证。
 
@@ -137,7 +146,7 @@ npm test
 ## 已知限制
 
 - 只在 macOS Desktop 验证；其他平台/DSH 版本未验证
-- 无 HTTPS、无 mDNS；手机需手动输入/扫码地址
+- 插件不管理 TLS；HTTPS 需自行用 Tailscale Serve/反代；LAN 仍 HTTP；无 mDNS
 - 管理面板只在电脑端显示；手机端不能远程改密码/开关网关
 - 上游使用 DSH 的 loopback 登录 token；DSH 重启后插件自动重新换取
 - 小屏布局依赖 DSH 的列类名后缀与原生抽屉属性，升级 DSH 后需要回归；真实手机点测仍见 `TODO.md`

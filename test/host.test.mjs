@@ -43,6 +43,11 @@ const upstream = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/manifest+json' })
     return res.end('{"name":"test"}')
   }
+  if (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png'
+    || url.pathname === '/icon-maskable-512.png' || url.pathname === '/apple-touch-icon.png') {
+    res.writeHead(200, { 'content-type': 'image/png' })
+    return res.end('png')
+  }
   if (url.pathname === '/redirect') {
     res.writeHead(302, { location: `http://127.0.0.1:${upstreamPort}/target` })
     return res.end()
@@ -123,7 +128,7 @@ for (let attempt = 0; attempt < 50; attempt++) {
 check('admin status reachable', status !== null)
 check('starts disabled without password', status?.enabled === false && status?.running === false)
 
-const qrResult = await adminCall(`/qr?text=${encodeURIComponent('http://192.168.5.24:3721')}`)
+const qrResult = await adminCall(`/qr?text=${encodeURIComponent('http://192.0.2.10:3721')}`)
 const matrix = qrResult.data?.qr
 const finder = ['1111111', '1000001', '1011101', '1011101', '1011101', '1000001', '1111111']
 check('qr endpoint returns a valid matrix', qrResult.status === 200
@@ -140,6 +145,13 @@ const portB = await freePort()
 const initialPort = await adminCall('/port', { port: portA })
 check('port persists before the gateway runs', initialPort.status === 200 && initialPort.data.status?.port === portA)
 
+const badPublic = await adminCall('/public-url', { url: 'http://example.test:8443' })
+check('public url rejects non-https', badPublic.status === 400 && badPublic.data.error === 'public_url_invalid')
+const pathPublic = await adminCall('/public-url', { url: 'https://example.test:8443/path' })
+check('public url rejects paths', pathPublic.status === 400 && pathPublic.data.error === 'public_url_invalid')
+const savedPublic = await adminCall('/public-url', { url: 'https://example.test:8443/' })
+check('public url persists normalized origin', savedPublic.status === 200 && savedPublic.data.status?.publicUrl === 'https://example.test:8443')
+
 const passwordPromise = adminCall('/password', { password: 'test-password-123' })
 await sleep(150)
 const waitsForEntry = await fetch(`http://127.0.0.1:${portA}/`, { redirect: 'manual' }).then(() => false, () => true)
@@ -155,6 +167,14 @@ const gateway = `http://127.0.0.1:${portB}`
 
 const publicAsset = await fetch(`${gateway}/manifest.webmanifest`, { redirect: 'manual' })
 check('public manifest needs no login', publicAsset.status === 200, String(publicAsset.status))
+const publicIcon = await fetch(`${gateway}/icon-192.png`, { redirect: 'manual' })
+check('public app icon needs no login', publicIcon.status === 200 && publicIcon.headers.get('content-type')?.startsWith('image/png'), String(publicIcon.status))
+const publicSw = await fetch(`${gateway}/dsh4phone-sw.js`)
+const publicSwText = await publicSw.text()
+check('service worker is public and scoped', publicSw.status === 200
+  && publicSw.headers.get('content-type')?.includes('javascript')
+  && publicSw.headers.get('service-worker-allowed') === '/'
+  && publicSwText.includes("addEventListener('fetch'"), publicSw.status)
 
 const unauthenticated = await fetch(`${gateway}/`, { redirect: 'manual', headers: { accept: 'text/html' } })
 check('document without session redirects to login', unauthenticated.status === 303 && unauthenticated.headers.get('location')?.startsWith('/__dsh4phone/login'), String(unauthenticated.status))
@@ -162,6 +182,7 @@ check('document without session redirects to login', unauthenticated.status === 
 const loginPage = await fetch(`${gateway}/__dsh4phone/login`, { headers: { 'accept-language': 'zh-CN' } })
 const loginHtml = await loginPage.text()
 check('login page renders Chinese', loginPage.status === 200 && loginHtml.includes('手机访问 DeepSeek Harness') && loginHtml.includes('访问密码'))
+check('login page carries PWA metadata', loginHtml.includes('rel="manifest"') && loginHtml.includes('apple-touch-icon'))
 
 const wrong = await fetch(`${gateway}/__dsh4phone/login`, {
   method: 'POST',
@@ -182,9 +203,19 @@ const sessionSetCookie = setCookies.find((cookie) => cookie.startsWith('dsh4phon
 const markerSetCookie = setCookies.find((cookie) => cookie.startsWith('dsh4phone_gateway=')) ?? ''
 const deviceSetCookie = setCookies.find((cookie) => cookie.startsWith('dsh4phone_device=')) ?? ''
 const sessionCookie = sessionSetCookie.split(';')[0]
+function markerOrigin(cookie) {
+  const value = cookie.split(';')[0].replace(/^dsh4phone_gateway=/u, '')
+  if (!value.startsWith('v2.')) return null
+  try {
+    return decodeURIComponent(value.slice(3))
+  } catch {
+    return null
+  }
+}
+const gatewayOrigin = 'https://example.test:8443'
 check('correct password issues session', login.status === 303 && sessionCookie.startsWith('dsh4phone_session='))
-check('session cookie is HttpOnly and SameSite', /HttpOnly/i.test(sessionSetCookie) && /SameSite=Lax/i.test(sessionSetCookie))
-check('login marks the gateway surface', markerSetCookie.startsWith(`dsh4phone_gateway=${portB};`), markerSetCookie)
+check('session cookie is HttpOnly, SameSite and Secure', /HttpOnly/i.test(sessionSetCookie) && /SameSite=Lax/i.test(sessionSetCookie) && /; Secure/i.test(sessionSetCookie))
+check('login marks the gateway surface', markerOrigin(markerSetCookie) === gatewayOrigin, markerSetCookie)
 check('login issues a device identity', deviceSetCookie.startsWith('dsh4phone_device=') && /HttpOnly/i.test(deviceSetCookie), deviceSetCookie)
 
 const afterLogin = await adminCall('/status')
@@ -192,6 +223,27 @@ const devicesAfterLogin = afterLogin.data.status?.devices ?? []
 check('device list records the phone', devicesAfterLogin.length === 1
   && devicesAfterLogin[0].name === 'iPhone · Safari'
   && Number.isFinite(Date.parse(devicesAfterLogin[0].lastSeenAt)), JSON.stringify(devicesAfterLogin))
+
+const deviceId = deviceSetCookie.split(';')[0].slice('dsh4phone_device='.length)
+const forwardedLogin = await fetch(`${gateway}/__dsh4phone/login`, {
+  method: 'POST',
+  headers: {
+    'content-type': 'application/x-www-form-urlencoded',
+    'user-agent': IPHONE_UA,
+    cookie: `dsh4phone_device=${deviceId}`,
+    'x-forwarded-proto': 'https',
+    'x-forwarded-host': 'example.test:8443',
+  },
+  body: 'password=test-password-123&next=%2F',
+  redirect: 'manual',
+})
+const forwardedCookies = forwardedLogin.headers.getSetCookie()
+const forwardedSession = forwardedCookies.find((cookie) => cookie.startsWith('dsh4phone_session=')) ?? ''
+const forwardedDevice = forwardedCookies.find((cookie) => cookie.startsWith('dsh4phone_device=')) ?? ''
+const forwardedMarker = forwardedCookies.find((cookie) => cookie.startsWith('dsh4phone_gateway=')) ?? ''
+check('forwarded HTTPS login sets Secure cookies', forwardedLogin.status === 303
+  && /; Secure/i.test(forwardedSession) && /; Secure/i.test(forwardedDevice), forwardedSession)
+check('forwarded HTTPS login marks the public origin', markerOrigin(forwardedMarker) === 'https://example.test:8443', forwardedMarker)
 
 const proxied = await fetch(`${gateway}/`, {
   headers: { cookie: sessionCookie, accept: 'text/html', origin: gateway },
@@ -202,7 +254,12 @@ check('proxy rewrites Host', proxiedBody.includes(`host=127.0.0.1:${upstreamPort
 check('proxy rewrites Origin', proxiedBody.includes(`origin=http://127.0.0.1:${upstreamPort}`))
 const afterProxy = await adminCall('/status')
 check('proxied requests keep one device record', (afterProxy.data.status?.devices ?? []).length === 1)
-check('proxied response refreshes the gateway marker', proxied.headers.getSetCookie().some((cookie) => cookie.startsWith(`dsh4phone_gateway=${portB};`)))
+check('proxied response refreshes the gateway marker', proxied.headers.getSetCookie().some((cookie) => markerOrigin(cookie) === gatewayOrigin))
+
+const forwardedProxy = await fetch(`${gateway}/`, {
+  headers: { cookie: sessionCookie, 'x-forwarded-proto': 'https', 'x-forwarded-host': 'example.test:8443' },
+})
+check('forwarded proxy marks the public origin', forwardedProxy.headers.getSetCookie().some((cookie) => markerOrigin(cookie) === 'https://example.test:8443'))
 
 const redirect = await fetch(`${gateway}/redirect`, { headers: { cookie: sessionCookie }, redirect: 'manual' })
 check('upstream redirect rewritten to relative', redirect.status === 302 && redirect.headers.get('location') === '/target', redirect.headers.get('location') ?? '')

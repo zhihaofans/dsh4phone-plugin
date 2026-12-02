@@ -47,7 +47,21 @@ const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64, maxmem: 64 * 1024 * 1024 }
 const MAX_LOGIN_FAILURES = 5
 const FAILURE_WINDOW_MS = 10 * 60 * 1000
 const BLOCK_MS = 10 * 60 * 1000
-const PUBLIC_PATHS = new Set(['/manifest.webmanifest', '/favicon.svg', '/favicon-dark.svg', '/favicon.ico'])
+const PUBLIC_PATHS = new Set([
+  '/manifest.webmanifest',
+  '/favicon.svg',
+  '/favicon-dark.svg',
+  '/favicon.ico',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
+  '/apple-touch-icon.png',
+])
+const SW_PATH = '/dsh4phone-sw.js'
+const SW_SCRIPT = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+`
 
 const STATUS_TEXT = {
   400: 'Bad Request',
@@ -218,6 +232,7 @@ export function apply(ctx) {
       password: null,
       secret: null,
       devices: [],
+      publicUrl: null,
       updatedAt: null,
     }
   }
@@ -245,6 +260,8 @@ export function apply(ctx) {
     next.devices = Array.isArray(raw.devices)
       ? raw.devices.map(normalizeDevice).filter((device) => device !== null).slice(-DEVICE_LIMIT)
       : []
+    const publicUrl = parsePublicUrl(raw.publicUrl)
+    next.publicUrl = publicUrl.ok ? publicUrl.value : null
     next.updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : null
     return next
   }
@@ -419,6 +436,7 @@ export function apply(ctx) {
       running,
       port: state.port,
       urls: running ? lanAddresses(state.port) : [],
+      publicUrl: state.publicUrl,
       hasPassword: state.password !== null,
       passwordUpdatedAt: state.password?.updatedAt ?? null,
       upstream: upstreamOrigin,
@@ -429,12 +447,46 @@ export function apply(ctx) {
 
   // ------------------------------------------------------------- endpoints --
 
+  function firstHeader(value) {
+    const first = Array.isArray(value) ? value[0] : value
+    return typeof first === 'string' ? first.trim() : ''
+  }
+
+  /** Public origin as the browser sees it; forwarded headers only from loopback. */
+  function requestOrigin(req) {
+    const address = normalizeAddress(req.socket.remoteAddress)
+    if (isLoopback(address) && state.publicUrl !== null) return state.publicUrl
+    const trustForwarded = isLoopback(address)
+    const forwardedHost = trustForwarded ? firstHeader(req.headers['x-forwarded-host']) : ''
+    const host = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '')
+    const forwardedProto = trustForwarded ? firstHeader(req.headers['x-forwarded-proto']).toLowerCase() : ''
+    const proto = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : 'http'
+    if (host === '' || /[\s/\\]/u.test(host)) return null
+    try {
+      return new URL(`${proto}://${host}`).origin
+    } catch {
+      return null
+    }
+  }
+
+  function requestIsHttps(req) {
+    const address = normalizeAddress(req.socket.remoteAddress)
+    if (!isLoopback(address)) return false
+    if (state.publicUrl !== null) return true
+    const proto = firstHeader(req.headers['x-forwarded-proto']).toLowerCase()
+    return proto === 'https' || (proto === '' && req.socket?.encrypted === true)
+  }
+
   /**
-   * Non-secret marker read by the Client half. Its value is the gateway port,
-   * so the desktop page on the same host (a different port) ignores a marker
-   * minted by the gateway while the gateway page itself hides its panel.
+   * Non-secret marker read by the Client half. v2 stores the public origin so
+   * LAN, Tailscale Serve, and other trusted HTTPS proxies all match their own
+   * page; a numeric value keeps older cookies readable.
    */
-  function gatewayMarkerCookie() {
+  function gatewayMarkerCookie(req) {
+    const origin = requestOrigin(req)
+    if (origin !== null) {
+      return `dsh4phone_gateway=v2.${encodeURIComponent(origin)}; Path=/; SameSite=Lax`
+    }
     const address = gateway?.server.address()
     const port = address !== null && typeof address === 'object' ? address.port : state.port
     return `dsh4phone_gateway=${String(port)}; Path=/; SameSite=Lax`
@@ -474,6 +526,7 @@ export function apply(ctx) {
     if (pathname === `${ADMIN_PREFIX}/password`) return handlePassword(res, body)
     if (pathname === `${ADMIN_PREFIX}/enable`) return handleEnable(res, body)
     if (pathname === `${ADMIN_PREFIX}/port`) return handlePort(res, body)
+    if (pathname === `${ADMIN_PREFIX}/public-url`) return handlePublicUrl(res, body)
     if (pathname === `${ADMIN_PREFIX}/logout-all`) return handleLogoutAll(res)
     return sendJson(res, 404, { ok: false, error: 'not_found' })
   }
@@ -571,6 +624,17 @@ export function apply(ctx) {
     return sendJson(res, 200, { ok: true, status: statusSnapshot() })
   }
 
+  async function handlePublicUrl(res, body) {
+    const parsed = parsePublicUrl(body !== null && typeof body === 'object' ? body.url : undefined)
+    if (!parsed.ok) return sendJson(res, 400, { ok: false, error: 'public_url_invalid' })
+    await exclusive(async () => {
+      state.publicUrl = parsed.value
+      state.updatedAt = new Date().toISOString()
+      await persist()
+    })
+    return sendJson(res, 200, { ok: true, status: statusSnapshot() })
+  }
+
   async function handleLogoutAll(res) {
     await exclusive(async () => {
       state.secret = randomBytes(32).toString('hex')
@@ -622,15 +686,16 @@ export function apply(ctx) {
 
     clearLoginFailures(address)
     const device = identifyDevice(req, address)
+    const secure = requestIsHttps(req)
     await persist()
     res.writeHead(303, {
       location: next,
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
       'set-cookie': [
-        sessionCookie(device.id),
-        deviceCookie(device.id),
-        gatewayMarkerCookie(),
+        sessionCookie(device.id, secure),
+        deviceCookie(device.id, secure),
+        gatewayMarkerCookie(req),
       ],
     })
     res.end()
@@ -638,6 +703,7 @@ export function apply(ctx) {
 
   function handleLogout(req, res, url) {
     const next = safeNext(url.searchParams.get('next'))
+    const secure = requestIsHttps(req) ? '; Secure' : ''
     const session = authenticatedSession(req)
     if (session !== undefined && typeof session.did === 'string') {
       const before = state.devices.length
@@ -648,8 +714,8 @@ export function apply(ctx) {
       location: next === '/' ? LOGIN_PATH : `${LOGIN_PATH}?next=${encodeURIComponent(next)}`,
       'cache-control': 'no-store',
       'set-cookie': [
-        `${SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`,
-        `${DEVICE_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`,
+        `${SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure}`,
+        `${DEVICE_COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure}`,
       ],
     })
     res.end()
@@ -711,12 +777,12 @@ export function apply(ctx) {
     return authenticatedSession(req) !== undefined
   }
 
-  function sessionCookie(deviceId) {
-    return `${SESSION_COOKIE}=${issueToken(deviceId)}; Max-Age=${String(Math.floor(SESSION_TTL_MS / 1000))}; Path=/; HttpOnly; SameSite=Lax`
+  function sessionCookie(deviceId, secure = false) {
+    return `${SESSION_COOKIE}=${issueToken(deviceId)}; Max-Age=${String(Math.floor(SESSION_TTL_MS / 1000))}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`
   }
 
-  function deviceCookie(deviceId) {
-    return `${DEVICE_COOKIE}=${deviceId}; Max-Age=${String(DEVICE_COOKIE_MAX_AGE)}; Path=/; HttpOnly; SameSite=Lax`
+  function deviceCookie(deviceId, secure = false) {
+    return `${DEVICE_COOKIE}=${deviceId}; Max-Age=${String(DEVICE_COOKIE_MAX_AGE)}; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`
   }
 
   function identifyDevice(req, address) {
@@ -837,6 +903,18 @@ export function apply(ctx) {
     if (pathname === '/dsh4phone' || pathname.startsWith('/dsh4phone/')) {
       return sendText(res, 404, 'Not Found')
     }
+    if (pathname === SW_PATH) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8' })
+        return res.end('Method Not Allowed')
+      }
+      res.writeHead(200, {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-cache',
+        'service-worker-allowed': '/',
+      })
+      return res.end(req.method === 'HEAD' ? undefined : SW_SCRIPT)
+    }
     // Public static files the browser fetches without credentials (manifest
     // and favicons) must not bounce the PWA install check through the login.
     if ((req.method === 'GET' || req.method === 'HEAD') && PUBLIC_PATHS.has(pathname)) {
@@ -858,11 +936,12 @@ export function apply(ctx) {
       return res.end(JSON.stringify({ error: 'authentication_required' }))
     }
     let extraCookies = null
+    const secure = requestIsHttps(req)
     if (typeof session.did !== 'string') {
       // One-time migration for sessions issued before device tracking: mint a
       // device identity now and hand the phone its device-bound session cookie.
       const device = identifyDevice(req, address)
-      extraCookies = [sessionCookie(device.id), deviceCookie(device.id)]
+      extraCookies = [sessionCookie(device.id, secure), deviceCookie(device.id, secure)]
       touchDevice({ ...session, did: device.id }, address)
       scheduleDevicePersist()
     } else {
@@ -923,7 +1002,7 @@ export function apply(ctx) {
       // Existing sessions get the marker on their first proxied response.
       headers['set-cookie'] = [
         ...(Array.isArray(extraCookies) ? extraCookies : []),
-        gatewayMarkerCookie(),
+        gatewayMarkerCookie(req),
       ]
       res.writeHead(status, headers)
       upstreamRes.pipe(res)
@@ -1219,6 +1298,29 @@ function rankInterface(name) {
   return 1
 }
 
+/**
+ * Validate the optional manually-entered public HTTPS origin.
+ * @param {unknown} value - raw submitted or persisted value.
+ * @returns {{ ok: boolean, value: string | null }} Normalized origin, or invalid.
+ */
+function parsePublicUrl(value) {
+  if (value === null || value === undefined || value === '') return { ok: true, value: null }
+  if (typeof value !== 'string') return { ok: false }
+  const text = value.trim()
+  if (text === '') return { ok: true, value: null }
+  if (text.length > 255) return { ok: false }
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    return { ok: false }
+  }
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return { ok: false }
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') return { ok: false }
+  if (url.hostname === '') return { ok: false }
+  return { ok: true, value: url.origin }
+}
+
 function normalizeDevice(raw) {
   if (raw === null || typeof raw !== 'object') return null
   if (typeof raw.id !== 'string' || !/^[0-9a-f]{16,64}$/u.test(raw.id)) return null
@@ -1327,6 +1429,12 @@ function renderLoginPage({ locale, next, error }) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#4d6bfe">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="DSH">
 <title>${escapeHtml(copy.title)}</title>
 <style>${LOGIN_STYLE}</style>
 </head>
@@ -1357,6 +1465,12 @@ function renderMessagePage(locale, message) {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#4d6bfe">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="DSH">
 <title>${escapeHtml(copy.title)}</title>
 <style>${LOGIN_STYLE}</style>
 </head>

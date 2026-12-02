@@ -156,6 +156,13 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
       'address.none': 'Turn LAN access on to see the addresses this phone can open.',
       'address.empty': 'No LAN address was detected. Check the Wi-Fi or Ethernet connection.',
       'address.hint': 'Connect the phone and the computer to the same Wi-Fi, then open one of these addresses in the phone browser.',
+      'address.public': 'Public HTTPS',
+      'publicUrl.title': 'Public HTTPS address',
+      'publicUrl.label': 'HTTPS address',
+      'publicUrl.placeholder': 'https://<machine>.<tailnet>.ts.net:8443',
+      'publicUrl.apply': 'Save address',
+      'publicUrl.saved': 'Public address saved.',
+      'publicUrl.hint': 'Optional and manually entered. Store the address you use through Tailscale Serve or another HTTPS proxy; it stays on this computer and is only used for the address list and QR code.',
       'qr.show': 'Show QR code',
       'qr.hide': 'Hide QR code',
       'qr.title': 'Scan to open',
@@ -197,6 +204,7 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
       'error.password_invalid': 'Use a password between 4 and 128 characters.',
       'error.port_in_use': 'That port is already in use. Choose another one.',
       'error.port_invalid': 'The port must be between 1024 and 65535.',
+      'error.public_url_invalid': 'Enter an HTTPS origin, for example https://host:8443.',
       'error.upstream_unavailable': 'DeepSeek Harness is not reachable yet. Restart DSH and try again.',
       'error.upstream_auth_failed': 'Could not authenticate to this DeepSeek Harness. Restart DSH.',
       'error.upstream_auth_unavailable': 'This DeepSeek Harness does not expose a web session. Restart DSH.',
@@ -225,6 +233,13 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
       'address.none': '开启后，这里会显示手机可以打开的地址。',
       'address.empty': '没有检测到局域网地址，请检查 Wi-Fi 或有线网络。',
       'address.hint': '让手机和电脑连接同一个 Wi-Fi，然后在手机浏览器里打开上面的地址。',
+      'address.public': '公网 HTTPS',
+      'publicUrl.title': '公网 HTTPS 地址',
+      'publicUrl.label': 'HTTPS 地址',
+      'publicUrl.placeholder': 'https://<machine>.<tailnet>.ts.net:8443',
+      'publicUrl.apply': '保存地址',
+      'publicUrl.saved': '公网地址已保存。',
+      'publicUrl.hint': '可选，手动填写。填写你通过 Tailscale Serve 或其他 HTTPS 反代访问的地址；只保存在这台电脑上，仅用于地址列表和二维码。',
       'qr.show': '显示二维码',
       'qr.hide': '隐藏二维码',
       'qr.title': '扫码打开',
@@ -266,6 +281,7 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
       'error.password_invalid': '密码长度需要在 4 到 128 个字符之间。',
       'error.port_in_use': '端口已被占用，请换一个。',
       'error.port_invalid': '端口需要在 1024 到 65535 之间。',
+      'error.public_url_invalid': '请填 HTTPS 地址，例如 https://host:8443。',
       'error.upstream_unavailable': '暂时连不上本机 DeepSeek Harness，请重启 DSH 后重试。',
       'error.upstream_auth_failed': '无法通过本机 DeepSeek Harness 的认证，请重启 DSH。',
       'error.upstream_auth_unavailable': '当前 DeepSeek Harness 没有可用的网页会话，请重启 DSH。',
@@ -378,8 +394,25 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
      */
     function isPhoneGatewaySurface() {
       if (typeof document === 'undefined' || typeof document.cookie !== 'string') return false
-      const marker = `dsh4phone_gateway=${window.location.port}`
-      return document.cookie.split(';').some((part) => part.trim() === marker)
+      let marker = null
+      for (const part of document.cookie.split(';')) {
+        const trimmed = part.trim()
+        const equals = trimmed.indexOf('=')
+        if (equals <= 0) continue
+        if (trimmed.slice(0, equals) !== 'dsh4phone_gateway') continue
+        marker = trimmed.slice(equals + 1)
+        break
+      }
+      if (marker === null) return false
+      if (marker.startsWith('v2.')) {
+        try {
+          return decodeURIComponent(marker.slice(3)) === window.location.origin
+        } catch {
+          return false
+        }
+      }
+      const port = window.location.port || (window.location.protocol === 'https:' ? '443' : '80')
+      return marker === port
     }
 
     /** One SVG path covering every dark module of a host-generated matrix. */
@@ -897,6 +930,9 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
         window.visualViewport?.addEventListener?.('resize', updateViewport)
         window.visualViewport?.addEventListener?.('scroll', updateViewport)
         if (typeof ctx.locale?.subscribe === 'function') unsubscribeLocale = ctx.locale.subscribe(syncLabels)
+        if (window.isSecureContext === true && typeof navigator !== 'undefined' && navigator.serviceWorker !== undefined) {
+          navigator.serviceWorker.register('/dsh4phone-sw.js', { scope: '/' }).catch(() => {})
+        }
         return true
       }
 
@@ -1045,6 +1081,7 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
           const [password, setPassword] = useState('')
           const [confirmation, setConfirmation] = useState('')
           const [portDraft, setPortDraft] = useState('')
+          const [publicUrlDraft, setPublicUrlDraft] = useState('')
           const [copied, setCopied] = useState('')
           const [qr, setQr] = useState(null)
           const [qrError, setQrError] = useState(null)
@@ -1093,7 +1130,8 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
 
           useEffect(() => {
             if (qr === null || status === null) return
-            const urls = Array.isArray(status.urls) ? status.urls : []
+            const urls = Array.isArray(status.urls) ? [...status.urls] : []
+            if (typeof status.publicUrl === 'string' && status.publicUrl !== '') urls.unshift({ url: status.publicUrl })
             if (!urls.some((entry) => entry.url === qr.url)) setQr(null)
           }, [status, qr])
 
@@ -1109,6 +1147,10 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
           useEffect(() => {
             if (status !== null) setPortDraft(String(status.port))
           }, [status?.port])
+
+          useEffect(() => {
+            if (status !== null) setPublicUrlDraft(typeof status.publicUrl === 'string' ? status.publicUrl : '')
+          }, [status?.publicUrl])
 
           useEffect(() => () => {
             if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
@@ -1209,6 +1251,13 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
             )
           }
 
+          const applyPublicUrl = () => {
+            void run(
+              () => request('/public-url', { method: 'POST', body: { url: publicUrlDraft.trim() } }),
+              'publicUrl.saved',
+            )
+          }
+
           const signOutAll = () => {
             if (!window.confirm(t('signout.confirm'))) return
             void run(
@@ -1221,7 +1270,13 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
             ? errorText(t, loadError)
             : status === null ? t('status.loading') : running ? t('status.running') : t('status.stopped')
 
-          const urls = running && Array.isArray(status?.urls) ? status.urls : []
+          const publicUrl = running && typeof status?.publicUrl === 'string' && status.publicUrl !== '' ? status.publicUrl : ''
+          const urls = running
+            ? [
+                ...(publicUrl ? [{ interface: t('address.public'), url: publicUrl }] : []),
+                ...(Array.isArray(status?.urls) ? status.urls : []),
+              ]
+            : []
           const devices = status !== null && Array.isArray(status.devices) ? status.devices : []
 
           return h('div', {
@@ -1322,6 +1377,32 @@ html[data-d4p-mobile] [role="button"]{touch-action:manipulation}
               feedback !== null
                 ? h('p', { className: `d4p-feedback${feedback.kind === 'ok' ? ' is-ok' : ' is-error'}`, role: 'status' }, feedback.text)
                 : null),
+
+            h('section', { className: 'd4p-section' },
+              h('h3', { className: 'd4p-section-title' }, t('publicUrl.title')),
+              h('div', { className: 'd4p-row' },
+                h('div', { className: 'd4p-field' },
+                  h('label', { htmlFor: 'd4p-public-url' }, t('publicUrl.label')),
+                  h('input', {
+                    id: 'd4p-public-url',
+                    type: 'url',
+                    inputMode: 'url',
+                    autoComplete: 'off',
+                    autoCapitalize: 'none',
+                    autoCorrect: 'off',
+                    spellCheck: false,
+                    value: publicUrlDraft,
+                    placeholder: t('publicUrl.placeholder'),
+                    disabled: busy || status === null,
+                    onChange: (event) => setPublicUrlDraft(event.target.value),
+                  })),
+                h('button', {
+                  type: 'button',
+                  className: 'd4p-secondary',
+                  disabled: busy || status === null || publicUrlDraft.trim() === (typeof status.publicUrl === 'string' ? status.publicUrl : ''),
+                  onClick: applyPublicUrl,
+                }, t('publicUrl.apply'))),
+              h('p', { className: 'd4p-muted' }, t('publicUrl.hint'))),
 
             h('section', { className: 'd4p-section' },
               h('div', { className: 'd4p-section-head' },
